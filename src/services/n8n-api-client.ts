@@ -47,6 +47,8 @@ export interface N8nApiClientConfig {
   apiKey: string;
   timeout?: number;
   maxRetries?: number;
+  cfClientId?: string;
+  cfClientSecret?: string;
 }
 
 export class N8nApiClient {
@@ -55,13 +57,17 @@ export class N8nApiClient {
   private baseUrl: string;
   private versionInfo: N8nVersionInfo | null = null;
   private versionPromise: Promise<N8nVersionInfo | null> | null = null;
+  private cfClientId?: string;
+  private cfClientSecret?: string;
   // SECURITY (GHSA-cmrh-wvq6-wm9r): cached pinned transport agents.
   private pinnedAgentsPromise: Promise<PinnedAgents> | null = null;
 
   constructor(config: N8nApiClientConfig) {
-    const { baseUrl, apiKey, timeout = 30000, maxRetries = 3 } = config;
+    const { baseUrl, apiKey, timeout = 30000, maxRetries = 3, cfClientId, cfClientSecret } = config;
 
     this.maxRetries = maxRetries;
+    this.cfClientId = cfClientId;
+    this.cfClientSecret = cfClientSecret;
 
     // SECURITY (GHSA-4ggg-h7ph-26qr): defense-in-depth baseUrl normalization.
     let normalizedBase: string;
@@ -85,9 +91,23 @@ export class N8nApiClient {
       ? normalizedBase
       : `${normalizedBase}/api/v1`;
 
+    const headers: Record<string, string> = {
+      'X-N8N-API-KEY': apiKey,
+      'Content-Type': 'application/json',
+    };
+
+    if (cfClientId) {
+      headers['CF-Access-Client-Id'] = cfClientId;
+    }
+    
+    if (cfClientSecret) {
+      headers['CF-Access-Client-Secret'] = cfClientSecret;
+    }
+
     this.client = axios.create({
       baseURL: apiUrl,
       timeout,
+      headers,
       headers: {
         'X-N8N-API-KEY': apiKey,
         'Content-Type': 'application/json',
@@ -191,6 +211,14 @@ export class N8nApiClient {
    * Internal method to fetch version once
    */
   private async fetchVersionOnce(): Promise<N8nVersionInfo | null> {
+    const cfHeaders: Record<string, string> = {};
+    if (this.cfClientId) cfHeaders['CF-Access-Client-Id'] = this.cfClientId;
+    if (this.cfClientSecret) cfHeaders['CF-Access-Client-Secret'] = this.cfClientSecret;
+
+    return getCachedVersion(this.baseUrl) ?? await fetchN8nVersion(
+      this.baseUrl,
+      Object.keys(cfHeaders).length > 0 ? cfHeaders : undefined
+    );
     const cached = getCachedVersion(this.baseUrl);
     if (cached) return cached;
     // SECURITY (GHSA-cmrh-wvq6-wm9r): reuse the validated transport agents.
@@ -471,6 +499,8 @@ export class N8nApiClient {
         url: webhookPath,
         headers: {
           ...headers,
+          ...(this.cfClientId ? { 'CF-Access-Client-Id': this.cfClientId } : {}),
+          ...(this.cfClientSecret ? { 'CF-Access-Client-Secret': this.cfClientSecret } : {}),
           // Don't override API key header for webhook endpoints
           'X-N8N-API-KEY': undefined,
         },
